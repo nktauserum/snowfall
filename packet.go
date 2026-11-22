@@ -1,8 +1,15 @@
 package snowfall
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"net"
+)
 
-// type pool models.Pool[Packet]
+type Packet struct {
+	Size    int
+	Address net.Addr
+	Payload [1500]byte
+}
 
 /*
 Snowfall packet structure:
@@ -12,11 +19,18 @@ Snowfall packet structure:
 */
 
 const HeaderSize = 1 + 4 + 8
+const MaxPacketSize = 1500 - HeaderSize
 
 type Header []byte // must be equal or less HeaderSize, else panic
 
-func (p Header) Type() uint8 {
-	return p[0]
+type PacketType uint8
+const (
+	Handshake PacketType = iota
+	Data
+)
+
+func (p Header) Type() PacketType {
+	return PacketType(p[0])
 }
 
 func (p Header) ID() uint32 {
@@ -26,4 +40,3 @@ func (p Header) ID() uint32 {
 func (p Header) Index() uint64 {
 	return binary.BigEndian.Uint64(p[5:13])
 }
-

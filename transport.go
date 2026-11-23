@@ -2,6 +2,7 @@
 package snowfall
 
 import (
+	"log"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -33,7 +34,7 @@ func CreateTransport(addr string) (*Transport, error) {
 	t := &Transport{
 		conn:            conn,
 		pool:            models.CreatePool[Packet](),
-		acceptQueue:     make(chan uint32),
+		acceptQueue:     make(chan uint32, 1024),
 		connectionTable: make(map[uint32]chan uint32),
 	}
 
@@ -58,13 +59,15 @@ func (t *Transport) listen() {
 			continue
 		}
 
-		if buf.Size <= HeaderSize {
+		if buf.Size < HeaderSize {
 			//log
 			t.pool.Release(idx)
 			continue
 		}
 
 		header := Header(buf.Payload[:])
+
+		log.Printf("Packet %#v\n", buf.Payload[:buf.Size])
 
 		switch header.Type() {
 		case Handshake:
@@ -91,7 +94,7 @@ func (t *Transport) listen() {
 func (t *Transport) Accept() (*Connection, error) {
 	select {
 	case idx := <-t.acceptQueue:
-		ch := make(chan uint32)
+		ch := make(chan uint32, 1024)
 		connectionID := t.nextConnectionID.Add(1)
 
 		t.mtx.Lock()
@@ -102,7 +105,8 @@ func (t *Transport) Accept() (*Connection, error) {
 
 		conn := &Connection{
 			incoming: ch,
-			queue: models.CreateQueue[uint32](),
+			queue:    models.CreateQueue[uint32](),
+			id:       connectionID,
 		}
 
 		addr := buf.Address
@@ -115,7 +119,7 @@ func (t *Transport) Accept() (*Connection, error) {
 
 		responseHeader := Header(responseBuf.Payload[:])
 
-		responseHeader.SetID(requestHeader.ID())
+		responseHeader.SetID(connectionID)
 		responseHeader.SetType(Handshake)
 
 		t.conn.WriteTo(responseBuf.Payload[:HeaderSize], buf.Address)
@@ -125,4 +129,56 @@ func (t *Transport) Accept() (*Connection, error) {
 
 		return conn, nil
 	}
+}
+
+func (t *Transport) Dial(addr string) (*Connection, error) {
+	clientAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+
+	ch := make(chan uint32, 1024)
+	connID := t.nextConnectionID.Add(1)
+
+	conn := &Connection{
+		incoming: ch,
+		queue:    models.CreateQueue[uint32](),
+		id:       connID,
+	}
+
+	var naddr net.Addr = clientAddr
+	conn.remoteAddr.Store(&naddr)
+
+	t.mtx.Lock()
+	t.connectionTable[connID] = ch
+	t.mtx.Unlock()
+
+	idx := t.pool.Acquire(connID)
+	buf := t.pool.Get(idx)
+
+	handshake := Header(buf.Payload[:])
+	handshake.SetID(connID)
+	handshake.SetType(Handshake)
+
+	_, err = t.conn.WriteTo(buf.Payload[:HeaderSize], clientAddr)
+	if err != nil {
+		return nil, err
+	}
+
+	t.pool.Release(<-t.acceptQueue)
+
+	return conn, nil
+}
+
+func (t *Transport) Send(conn *Connection, data []byte) {
+	idx := t.pool.Acquire(uint32(data[0]))
+	buf := t.pool.Get(idx)
+
+	hdr := Header(buf.Payload[:])
+	hdr.SetID(conn.id)
+	hdr.SetType(Data)
+
+	copy(buf.Payload[HeaderSize:], data)
+
+	t.conn.WriteTo(buf.Payload[:HeaderSize], *conn.remoteAddr.Load())
 }

@@ -120,6 +120,9 @@ func (t *Transport) Accept() (*Connection, error) {
 
 		t.conn.WriteTo(responseBuf.Payload[:HeaderSize], buf.Address)
 
+		t.pool.Release(responseIdx)
+		t.pool.Release(idx)
+
 		return conn, nil
 	}
 }

@@ -3,6 +3,8 @@ package snowfall
 
 import (
 	"net"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nktauserum/snowfall/models"
 )
@@ -11,8 +13,10 @@ type Transport struct {
 	conn net.PacketConn
 	pool *models.Pool[Packet]
 
-	acceptQueue     chan uint32
-	connectionTable map[uint32]chan uint32 // consider add an alias like "buffer_index_t" or something
+	acceptQueue      chan uint32
+	connectionTable  map[uint32]chan uint32 // consider add an alias like "buffer_index_t" or something
+	nextConnectionID atomic.Uint32
+	mtx              sync.RWMutex
 }
 
 func CreateTransport(addr string) (*Transport, error) {
@@ -66,7 +70,10 @@ func (t *Transport) listen() {
 		case Handshake:
 			t.acceptQueue <- idx
 		case Data:
+			t.mtx.RLock()
 			conn, exists := t.connectionTable[header.ID()]
+			t.mtx.RUnlock()
+
 			if !exists {
 				// TODO: handle the connection loss. Maybe, idk.
 				t.pool.Release(idx)
@@ -78,5 +85,41 @@ func (t *Transport) listen() {
 			// log, maybe
 			t.pool.Release(idx)
 		}
+	}
+}
+
+func (t *Transport) Accept() (*Connection, error) {
+	select {
+	case idx := <-t.acceptQueue:
+		ch := make(chan uint32)
+		connectionID := t.nextConnectionID.Add(1)
+
+		t.mtx.Lock()
+		t.connectionTable[connectionID] = ch
+		t.mtx.Unlock()
+
+		buf := t.pool.Get(idx)
+
+		conn := &Connection{
+			incoming: ch,
+			queue: models.CreateQueue[uint32](),
+		}
+
+		addr := buf.Address
+		conn.remoteAddr.Store(&addr)
+
+		requestHeader := Header(buf.Payload[:])
+
+		responseIdx := t.pool.Acquire(requestHeader.ID())
+		responseBuf := t.pool.Get(responseIdx)
+
+		responseHeader := Header(responseBuf.Payload[:])
+
+		responseHeader.SetID(requestHeader.ID())
+		responseHeader.SetType(Handshake)
+
+		conn.queue.Write(responseIdx)
+
+		return conn, nil
 	}
 }

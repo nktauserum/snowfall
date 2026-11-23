@@ -118,7 +118,7 @@ func (t *Transport) Accept() (*Connection, error) {
 		responseHeader.SetID(requestHeader.ID())
 		responseHeader.SetType(Handshake)
 
-		conn.queue.Write(responseIdx)
+		t.conn.WriteTo(responseBuf.Payload[:HeaderSize], buf.Address)
 
 		return conn, nil
 	}

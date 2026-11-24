@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nktauserum/snowfall/models"
 )
@@ -79,7 +80,7 @@ func (t *Transport) listen() {
 				log.Printf("New accept request from %v\n", buf.Address)
 				continue
 			}
-			
+
 			log.Printf("Packet from an unknown connection: %v\n", buf.Address)
 			t.pool.Release(idx)
 			continue
@@ -108,9 +109,9 @@ func (t *Transport) Accept() (*Connection, error) {
 		requestHeader := Header(buf.Payload[:])
 
 		conn := &Connection{
-			incoming: ch,
-			queue:    models.CreateQueue[uint32](),
-			receiveID:       connectionID,
+			incoming:   ch,
+			queue:      models.CreateQueue[uint32](),
+			receiveID:  connectionID,
 			transmitID: requestHeader.ReceiveID(),
 		}
 
@@ -145,9 +146,9 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	connID := t.nextConnectionID.Add(1)
 
 	conn := &Connection{
-		incoming: ch,
-		queue:    models.CreateQueue[uint32](),
-		receiveID:       connID,
+		incoming:  ch,
+		queue:     models.CreateQueue[uint32](),
+		receiveID: connID,
 	}
 
 	var naddr net.Addr = clientAddr
@@ -169,20 +170,29 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 		return nil, err
 	}
 
+	timer := time.NewTimer(time.Second*3)
+
+loop:
 	for {
-		respIdx := <-conn.incoming
-		respBuf := t.pool.Get(respIdx)
-		hdr := Header(respBuf.Payload[:])
-		tp := hdr.Type()
-		id := hdr.ReceiveID()
+		select {
+		case respIdx := <-conn.incoming:
+			respBuf := t.pool.Get(respIdx)
+			hdr := Header(respBuf.Payload[:])
+			tp := hdr.Type()
+			id := hdr.ReceiveID()
 
-		t.pool.Release(respIdx)
+			t.pool.Release(respIdx)
 
-		if tp == Handshake {
-			log.Printf("Got handshake response! ID: %v\n", id)
-			conn.transmitID = id
-			break
+			if tp == Handshake {
+				log.Printf("Got handshake response! ID: %v\n", id)
+				conn.transmitID = id
+				break loop
+			}
+			continue
+		case <-timer.C:
 		}
+
+		return nil, ErrHandshakeTimeout
 	}
 
 	return conn, nil

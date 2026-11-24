@@ -8,9 +8,9 @@ import (
 )
 
 type Connection struct {
-	id         uint32
-	incoming   chan uint32
-	remoteAddr atomic.Pointer[net.Addr]
+	receiveID, transmitID uint32
+	incoming              chan uint32
+	remoteAddr            atomic.Pointer[net.Addr]
 
 	queue *models.Queue[uint32]
 	pool  *models.Pool[Packet]

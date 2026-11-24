@@ -67,33 +67,36 @@ func (t *Transport) listen() {
 
 		header := Header(buf.Payload[:])
 
-		log.Printf("Packet %#v\n", buf.Payload[:buf.Size])
+		log.Printf("Packet %#v, idx %v\n", buf.Payload[:buf.Size], idx)
 
-		switch header.Type() {
-		case Handshake:
-			t.acceptQueue <- idx
-		case Data:
-			t.mtx.RLock()
-			conn, exists := t.connectionTable[header.ID()]
-			t.mtx.RUnlock()
+		t.mtx.RLock()
+		conn, exists := t.connectionTable[header.TransmitID()]
+		t.mtx.RUnlock()
 
-			if !exists {
-				// TODO: handle the connection loss. Maybe, idk.
-				t.pool.Release(idx)
+		if !exists {
+			if header.Type() == Handshake {
+				t.acceptQueue <- idx
+				log.Printf("New accept request from %v\n", buf.Address)
 				continue
 			}
-
-			conn <- idx
-		default:
-			// log, maybe
+			
+			log.Printf("Packet from an unknown connection: %v\n", buf.Address)
 			t.pool.Release(idx)
+			continue
 		}
+
+		log.Printf("Packet from connection #%v: %v\n", header.TransmitID(), buf.Address)
+
+		conn <- idx
 	}
 }
 
 func (t *Transport) Accept() (*Connection, error) {
 	select {
 	case idx := <-t.acceptQueue:
+		defer t.pool.Release(idx)
+
+		log.Printf("Accept: idx %v\n", idx)
 		ch := make(chan uint32, 1024)
 		connectionID := t.nextConnectionID.Add(1)
 
@@ -102,30 +105,31 @@ func (t *Transport) Accept() (*Connection, error) {
 		t.mtx.Unlock()
 
 		buf := t.pool.Get(idx)
+		requestHeader := Header(buf.Payload[:])
 
 		conn := &Connection{
 			incoming: ch,
 			queue:    models.CreateQueue[uint32](),
-			id:       connectionID,
+			receiveID:       connectionID,
+			transmitID: requestHeader.ReceiveID(),
 		}
 
 		addr := buf.Address
 		conn.remoteAddr.Store(&addr)
 
-		requestHeader := Header(buf.Payload[:])
-
-		responseIdx := t.pool.Acquire(requestHeader.ID())
+		responseIdx := t.pool.Acquire(requestHeader.TransmitID())
 		responseBuf := t.pool.Get(responseIdx)
+		defer t.pool.Release(responseIdx)
 
 		responseHeader := Header(responseBuf.Payload[:])
 
-		responseHeader.SetID(connectionID)
+		responseHeader.SetReceiveID(connectionID)
+		responseHeader.SetTransmitID(requestHeader.ReceiveID())
 		responseHeader.SetType(Handshake)
 
 		t.conn.WriteTo(responseBuf.Payload[:HeaderSize], buf.Address)
 
-		t.pool.Release(responseIdx)
-		t.pool.Release(idx)
+		log.Printf("Accept: response (idx %v) to conn %v\n", responseIdx, connectionID)
 
 		return conn, nil
 	}
@@ -143,7 +147,7 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	conn := &Connection{
 		incoming: ch,
 		queue:    models.CreateQueue[uint32](),
-		id:       connID,
+		receiveID:       connID,
 	}
 
 	var naddr net.Addr = clientAddr
@@ -157,7 +161,7 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	buf := t.pool.Get(idx)
 
 	handshake := Header(buf.Payload[:])
-	handshake.SetID(connID)
+	handshake.SetReceiveID(connID)
 	handshake.SetType(Handshake)
 
 	_, err = t.conn.WriteTo(buf.Payload[:HeaderSize], clientAddr)
@@ -165,7 +169,21 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 		return nil, err
 	}
 
-	t.pool.Release(<-t.acceptQueue)
+	for {
+		respIdx := <-conn.incoming
+		respBuf := t.pool.Get(respIdx)
+		hdr := Header(respBuf.Payload[:])
+		tp := hdr.Type()
+		id := hdr.ReceiveID()
+
+		t.pool.Release(respIdx)
+
+		if tp == Handshake {
+			log.Printf("Got handshake response! ID: %v\n", id)
+			conn.transmitID = id
+			break
+		}
+	}
 
 	return conn, nil
 }
@@ -175,10 +193,15 @@ func (t *Transport) Send(conn *Connection, data []byte) {
 	buf := t.pool.Get(idx)
 
 	hdr := Header(buf.Payload[:])
-	hdr.SetID(conn.id)
+	hdr.SetReceiveID(conn.receiveID)
+	hdr.SetTransmitID(conn.transmitID)
 	hdr.SetType(Data)
 
 	copy(buf.Payload[HeaderSize:], data)
 
-	t.conn.WriteTo(buf.Payload[:HeaderSize], *conn.remoteAddr.Load())
+	addr := *conn.remoteAddr.Load()
+	t.conn.WriteTo(buf.Payload[:HeaderSize+len(data)], addr)
+
+	log.Printf("Sending to %v %v bytes", addr, HeaderSize+len(data))
+	t.pool.Release(idx)
 }

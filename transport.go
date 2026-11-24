@@ -110,17 +110,19 @@ func (t *Transport) Accept() (*Connection, error) {
 
 		conn := &Connection{
 			incoming:   ch,
-			queue:      models.CreateQueue[uint32](),
+			outgoing:   make(chan uint32, 1024),
 			receiveID:  connectionID,
 			transmitID: requestHeader.ReceiveID(),
+			pool:       models.CreatePool[Packet](),
 		}
 
 		addr := buf.Address
 		conn.remoteAddr.Store(&addr)
 
-		responseIdx := t.pool.Acquire(requestHeader.TransmitID())
-		responseBuf := t.pool.Get(responseIdx)
-		defer t.pool.Release(responseIdx)
+		go conn.transmit(t.conn)
+
+		responseIdx := conn.pool.Acquire(requestHeader.TransmitID())
+		responseBuf := conn.pool.Get(responseIdx)
 
 		responseHeader := Header(responseBuf.Payload[:])
 
@@ -128,7 +130,10 @@ func (t *Transport) Accept() (*Connection, error) {
 		responseHeader.SetTransmitID(requestHeader.ReceiveID())
 		responseHeader.SetType(Handshake)
 
-		t.conn.WriteTo(responseBuf.Payload[:HeaderSize], buf.Address)
+		responseBuf.Size = HeaderSize
+		responseBuf.Address = addr
+
+		conn.outgoing <- responseIdx
 
 		log.Printf("Accept: response (idx %v) to conn %v\n", responseIdx, connectionID)
 
@@ -147,7 +152,8 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 
 	conn := &Connection{
 		incoming:  ch,
-		queue:     models.CreateQueue[uint32](),
+		outgoing:  make(chan uint32, 1024),
+		pool:      models.CreatePool[Packet](),
 		receiveID: connID,
 	}
 
@@ -158,30 +164,32 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	t.connectionTable[connID] = ch
 	t.mtx.Unlock()
 
-	idx := t.pool.Acquire(connID)
-	buf := t.pool.Get(idx)
+	idx := conn.pool.Acquire(connID)
+	buf := conn.pool.Get(idx)
 
 	handshake := Header(buf.Payload[:])
 	handshake.SetReceiveID(connID)
 	handshake.SetType(Handshake)
 
-	_, err = t.conn.WriteTo(buf.Payload[:HeaderSize], clientAddr)
-	if err != nil {
-		return nil, err
-	}
+	buf.Size = HeaderSize
+	buf.Address = naddr
 
-	timer := time.NewTimer(time.Second*3)
+	go conn.transmit(t.conn)
+
+	conn.outgoing <- idx
+
+	timer := time.NewTimer(time.Second * 3)
 
 loop:
 	for {
 		select {
 		case respIdx := <-conn.incoming:
+			defer t.pool.Release(respIdx)
+
 			respBuf := t.pool.Get(respIdx)
 			hdr := Header(respBuf.Payload[:])
 			tp := hdr.Type()
 			id := hdr.ReceiveID()
-
-			t.pool.Release(respIdx)
 
 			if tp == Handshake {
 				log.Printf("Got handshake response! ID: %v\n", id)
@@ -196,22 +204,4 @@ loop:
 	}
 
 	return conn, nil
-}
-
-func (t *Transport) Send(conn *Connection, data []byte) {
-	idx := t.pool.Acquire(uint32(data[0]))
-	buf := t.pool.Get(idx)
-
-	hdr := Header(buf.Payload[:])
-	hdr.SetReceiveID(conn.receiveID)
-	hdr.SetTransmitID(conn.transmitID)
-	hdr.SetType(Data)
-
-	copy(buf.Payload[HeaderSize:], data)
-
-	addr := *conn.remoteAddr.Load()
-	t.conn.WriteTo(buf.Payload[:HeaderSize+len(data)], addr)
-
-	log.Printf("Sending to %v %v bytes", addr, HeaderSize+len(data))
-	t.pool.Release(idx)
 }

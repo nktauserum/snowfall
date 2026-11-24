@@ -8,12 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nktauserum/snowfall/models"
+	"github.com/nktauserum/spruce-go"
 )
 
 type Transport struct {
 	conn net.PacketConn
-	pool *models.Pool[Packet]
+	pool *spruce.Pool[Packet]
 
 	acceptQueue      chan uint32
 	connectionTable  map[uint32]chan uint32 // consider add an alias like "buffer_index_t" or something
@@ -34,7 +34,7 @@ func CreateTransport(addr string) (*Transport, error) {
 
 	t := &Transport{
 		conn:            conn,
-		pool:            models.CreatePool[Packet](),
+		pool:            spruce.CreatePool[Packet](),
 		acceptQueue:     make(chan uint32, 1024),
 		connectionTable: make(map[uint32]chan uint32),
 	}
@@ -113,7 +113,7 @@ func (t *Transport) Accept() (*Connection, error) {
 			outgoing:   make(chan uint32, 1024),
 			receiveID:  connectionID,
 			transmitID: requestHeader.ReceiveID(),
-			pool:       models.CreatePool[Packet](),
+			pool:       spruce.CreatePool[Packet](),
 		}
 
 		addr := buf.Address
@@ -153,7 +153,7 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	conn := &Connection{
 		incoming:  ch,
 		outgoing:  make(chan uint32, 1024),
-		pool:      models.CreatePool[Packet](),
+		pool:      spruce.CreatePool[Packet](),
 		receiveID: connID,
 	}
 

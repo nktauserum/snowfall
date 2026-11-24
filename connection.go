@@ -5,7 +5,7 @@ import (
 	"net"
 	"sync/atomic"
 
-	"github.com/nktauserum/snowfall/models"
+	"github.com/nktauserum/spruce-go"
 )
 
 type Connection struct {
@@ -13,7 +13,7 @@ type Connection struct {
 	incoming, outgoing    chan uint32
 	remoteAddr            atomic.Pointer[net.Addr]
 
-	pool *models.Pool[Packet]
+	pool *spruce.Pool[Packet]
 }
 
 func (c *Connection) transmit(conn net.PacketConn) {

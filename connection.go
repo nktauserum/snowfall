@@ -44,7 +44,7 @@ func (c *Connection) Close() error {
 }
 
 func (c *Connection) sendPacket(data []byte, t PacketType) error {
-	idx := c.pool.Acquire(uint32(data[0]))
+	idx := c.pool.Acquire(0) // TODO: consider just nil-checking here
 	buf := c.pool.Get(idx)
 
 	hdr := Header(buf.Payload[:])

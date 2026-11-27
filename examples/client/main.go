@@ -17,7 +17,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
+	defer conn.Close()
 
 	conn.Send([]byte{0xD, 0xE, 0xA, 0xD})
 	time.Sleep(time.Millisecond * 100)
+
 }

@@ -92,7 +92,7 @@ func (t *Transport) listen() {
 			continue
 		}
 
-		log.Printf("Packet from connection #%v: %v\n", header.TransmitID(), buf.Address)
+		log.Printf("Packet from connection rx#%v tx#%v: %v\n", header.ReceiveID(), header.TransmitID(), buf.Address)
 
 		conn <- idx
 	}

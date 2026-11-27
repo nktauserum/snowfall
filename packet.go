@@ -29,6 +29,8 @@ type PacketType uint8
 const (
 	Data PacketType = iota
 	Handshake
+	Ping
+	Close
 )
 
 func (p Header) Type() PacketType {

@@ -86,6 +86,12 @@ func (t *Transport) listen() {
 			continue
 		}
 
+		if header.Type() == Close { // TODO: after an authentication, ofc
+			delete(t.connectionTable, header.TransmitID())
+			t.pool.Release(idx)
+			continue
+		}
+
 		log.Printf("Packet from connection #%v: %v\n", header.TransmitID(), buf.Address)
 
 		conn <- idx

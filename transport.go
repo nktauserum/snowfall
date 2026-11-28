@@ -16,7 +16,7 @@ type Transport struct {
 	pool *spruce.Pool[Packet]
 
 	acceptQueue      chan uint32
-	connectionTable  map[uint32]chan uint32 // consider add an alias like "buffer_index_t" or something
+	connectionTable  map[uint32]*Connection // consider add an alias like "buffer_index_t" or something
 	nextConnectionID atomic.Uint32
 	mtx              sync.RWMutex
 }
@@ -36,7 +36,7 @@ func CreateTransport(addr string) (*Transport, error) {
 		conn:            conn,
 		pool:            spruce.CreatePool[Packet](),
 		acceptQueue:     make(chan uint32, 1024),
-		connectionTable: make(map[uint32]chan uint32),
+		connectionTable: make(map[uint32]*Connection),
 	}
 
 	go t.listen()
@@ -60,15 +60,15 @@ func (t *Transport) listen() {
 			continue
 		}
 
+		log.Printf("Packet %#v, idx %v\n", buf.Payload[:buf.Size], idx)
+
 		if buf.Size < HeaderSize {
-			//log
+			log.Printf("error size: %v\n", buf.Size)
 			t.pool.Release(idx)
 			continue
 		}
 
 		header := Header(buf.Payload[:])
-
-		log.Printf("Packet %#v, idx %v\n", buf.Payload[:buf.Size], idx)
 
 		t.mtx.RLock()
 		conn, exists := t.connectionTable[header.TransmitID()]
@@ -86,15 +86,17 @@ func (t *Transport) listen() {
 			continue
 		}
 
+		log.Printf("Packet from connection rx#%v tx#%v: %v %v\n", header.ReceiveID(), header.TransmitID(), buf.Address, buf.Payload[:buf.Size])
+
 		if header.Type() == Close { // TODO: after an authentication, ofc
+			close(conn.incoming)
+			close(conn.outgoing)
 			delete(t.connectionTable, header.TransmitID())
 			t.pool.Release(idx)
 			continue
 		}
 
-		log.Printf("Packet from connection rx#%v tx#%v: %v\n", header.ReceiveID(), header.TransmitID(), buf.Address)
-
-		conn <- idx
+		conn.incoming <- idx
 	}
 }
 
@@ -107,10 +109,6 @@ func (t *Transport) Accept() (*Connection, error) {
 		ch := make(chan uint32, 1024)
 		connectionID := t.nextConnectionID.Add(1)
 
-		t.mtx.Lock()
-		t.connectionTable[connectionID] = ch
-		t.mtx.Unlock()
-
 		buf := t.pool.Get(idx)
 		requestHeader := Header(buf.Payload[:])
 
@@ -120,10 +118,16 @@ func (t *Transport) Accept() (*Connection, error) {
 			receiveID:  connectionID,
 			transmitID: requestHeader.ReceiveID(),
 			pool:       spruce.CreatePool[Packet](),
+			sharedPool: t.pool,
+			lastPacket: time.NewTimer(keepAliveInterval),
 		}
 
 		addr := buf.Address
 		conn.remoteAddr.Store(&addr)
+
+		t.mtx.Lock()
+		t.connectionTable[connectionID] = conn
+		t.mtx.Unlock()
 
 		go conn.transmit(t.conn)
 
@@ -157,17 +161,19 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	connID := t.nextConnectionID.Add(1)
 
 	conn := &Connection{
-		incoming:  ch,
-		outgoing:  make(chan uint32, 1024),
-		pool:      spruce.CreatePool[Packet](),
-		receiveID: connID,
+		incoming:   ch,
+		outgoing:   make(chan uint32, 1024),
+		pool:       spruce.CreatePool[Packet](),
+		receiveID:  connID,
+		sharedPool: t.pool,
+		lastPacket: time.NewTimer(keepAliveInterval),
 	}
 
 	var naddr net.Addr = clientAddr
 	conn.remoteAddr.Store(&naddr)
 
 	t.mtx.Lock()
-	t.connectionTable[connID] = ch
+	t.connectionTable[connID] = conn
 	t.mtx.Unlock()
 
 	idx := conn.pool.Acquire(connID)

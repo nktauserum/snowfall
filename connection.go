@@ -4,43 +4,58 @@ import (
 	"log"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"github.com/nktauserum/spruce-go"
 )
 
+const keepAliveInterval = time.Second * 5
+
 type Connection struct {
 	receiveID, transmitID uint32
-	incoming, outgoing    chan uint32
 	remoteAddr            atomic.Pointer[net.Addr]
+	lastPacket            *time.Timer
 
-	pool *spruce.Pool[Packet]
+	incoming, outgoing chan uint32
+
+	pool, sharedPool *spruce.Pool[Packet]
 }
 
 func (c *Connection) transmit(conn net.PacketConn) {
-	for idx := range c.outgoing {
-		defer c.pool.Release(idx)
-		buf := c.pool.Get(idx)
+	for {
+		select {
+		case <-c.lastPacket.C:
+			c.Ping()
+		case idx, ok := <-c.outgoing:
+			if !ok {
+				return
+			}
 
-		conn.WriteTo(buf.Payload[:buf.Size], buf.Address)
-		log.Printf("Sending to %v %v bytes", buf.Address, buf.Size)
+			defer c.pool.Release(idx)
+			buf := c.pool.Get(idx)
+
+			conn.WriteTo(buf.Payload[:buf.Size], buf.Address)
+			log.Printf("Sending to %v %v bytes", buf.Address, buf.Size)
+		}
 	}
 }
 
 func (c *Connection) Receive(buffer []byte) ([]byte, bool) {
 	idx, ok := <-c.incoming
-	got := c.pool.Get(idx)
-
-	if got.Size-HeaderSize > len(buffer) {
-		return nil, false
-	}
+	got := c.sharedPool.Get(idx)
 
 	copy(buffer, got.Payload[HeaderSize:got.Size]) // soon we'll have decryption, etc
+	c.sharedPool.Release(idx)
 
-	return buffer, ok
+	return buffer[:got.Size-HeaderSize], ok
 }
 
 func (c *Connection) Send(data []byte) error {
 	return c.sendPacket(data, Data)
+}
+
+func (c *Connection) Ping() error {
+	return c.sendPacket(nil, Ping)
 }
 
 func (c *Connection) Close() error {

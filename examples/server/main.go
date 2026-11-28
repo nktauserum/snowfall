@@ -20,11 +20,16 @@ func main() {
 
 		log.Println("Accepted")
 
-		idx, ok := conn.Receive()
-		if !ok {
-			break
-		}
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				data, ok := conn.Receive(buf)
+				if !ok {
+					return
+				}
 
-		log.Printf("Got idx %v", idx)
+				log.Printf("Got %#v", data)
+			}
+		}()
 	}
 }

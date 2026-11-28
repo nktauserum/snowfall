@@ -26,13 +26,17 @@ func (c *Connection) transmit(conn net.PacketConn) {
 	}
 }
 
-func (c *Connection) Receive() (uint32, bool) {
+func (c *Connection) Receive(buffer []byte) ([]byte, bool) {
 	idx, ok := <-c.incoming
-	return idx, ok
-}
+	got := c.pool.Get(idx)
 
-func (c *Connection) Data(idx uint32) *Packet {
-	return c.pool.Get(idx)
+	if got.Size-HeaderSize > len(buffer) {
+		return nil, false
+	}
+
+	copy(buffer, got.Payload[HeaderSize:got.Size]) // soon we'll have decryption, etc
+
+	return buffer, ok
 }
 
 func (c *Connection) Send(data []byte) error {

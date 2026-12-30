@@ -89,6 +89,7 @@ func (t *Transport) listen() {
 		log.Printf("Packet from connection rx#%v tx#%v: %v %v\n", header.ReceiveID(), header.TransmitID(), buf.Address, buf.Payload[:buf.Size])
 
 		if header.Type() == Close { // TODO: after an authentication, ofc
+			time.Sleep(time.Millisecond * 5) // TODO: move to external goroutine or something
 			close(conn.incoming)
 			close(conn.outgoing)
 

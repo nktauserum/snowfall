@@ -17,7 +17,7 @@ type Connection struct {
 	remoteAddr            atomic.Pointer[net.Addr]
 	lastPacket            *time.Timer
 
-	incoming, outgoing chan uint32
+	incoming, outgoing, processed chan uint32
 	wg                 sync.WaitGroup
 
 	pool, sharedPool *spruce.Pool[Packet]
@@ -45,8 +45,43 @@ func (c *Connection) transmit(conn net.PacketConn) {
 	}
 }
 
+func (c *Connection) receive() {
+	c.wg.Add(1)
+
+	for {
+		select {
+		case idx, ok := <-c.incoming:
+			if !ok {
+				c.wg.Done()
+				return
+			}
+
+			buf := c.sharedPool.Get(idx)
+			header := Header(buf.Payload[:])
+
+			switch header.Type() {
+			case Close: // TODO: after an authentication, ofc
+				time.Sleep(time.Millisecond * 5) // TODO: move to external goroutine or something
+				close(c.incoming)
+				close(c.outgoing)
+
+				// is it really necessary?
+				// t.mtx.Lock()
+				// delete(t.connectionTable, header.TransmitID())
+				// t.mtx.Unlock()
+
+				log.Printf("Connection #rx%v #tx%v closed\n", header.ReceiveID(), header.TransmitID())
+				c.sharedPool.Release(idx)
+
+			case Data:
+				c.processed <- idx
+			}
+		}
+	}
+}
+
 func (c *Connection) Receive(buffer []byte) ([]byte, bool) {
-	idx, ok := <-c.incoming
+	idx, ok := <-c.processed
 	if !ok {
 		return nil, false
 	}
@@ -72,7 +107,10 @@ func (c *Connection) Close() error {
 		return err
 	}
 
+	close(c.incoming)
 	close(c.outgoing)
+	close(c.processed)
+
 	c.wg.Wait()
 	return nil
 }

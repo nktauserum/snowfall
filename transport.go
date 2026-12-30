@@ -88,21 +88,6 @@ func (t *Transport) listen() {
 
 		log.Printf("Packet from connection rx#%v tx#%v: %v %v\n", header.ReceiveID(), header.TransmitID(), buf.Address, buf.Payload[:buf.Size])
 
-		if header.Type() == Close { // TODO: after an authentication, ofc
-			time.Sleep(time.Millisecond * 5) // TODO: move to external goroutine or something
-			close(conn.incoming)
-			close(conn.outgoing)
-
-			t.mtx.Lock()
-			delete(t.connectionTable, header.TransmitID())
-			t.mtx.Unlock()
-
-			t.pool.Release(idx)
-			log.Printf("Connection #rx%v #tx%v closed\n", header.ReceiveID(), header.TransmitID())
-
-			continue
-		}
-
 		conn.incoming <- idx
 	}
 }
@@ -122,6 +107,7 @@ func (t *Transport) Accept() (*Connection, error) {
 		conn := &Connection{
 			incoming:   ch,
 			outgoing:   make(chan uint32, 1024),
+			processed:   make(chan uint32, 1024),
 			receiveID:  connectionID,
 			transmitID: requestHeader.ReceiveID(),
 			pool:       spruce.CreatePool[Packet](),
@@ -137,6 +123,7 @@ func (t *Transport) Accept() (*Connection, error) {
 		t.mtx.Unlock()
 
 		go conn.transmit(t.conn)
+		go conn.receive()
 
 		responseIdx := conn.pool.Acquire(requestHeader.TransmitID())
 		responseBuf := conn.pool.Get(responseIdx)
@@ -170,6 +157,7 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	conn := &Connection{
 		incoming:   ch,
 		outgoing:   make(chan uint32, 1024),
+		processed:   make(chan uint32, 1024),
 		pool:       spruce.CreatePool[Packet](),
 		receiveID:  connID,
 		sharedPool: t.pool,
@@ -194,6 +182,7 @@ func (t *Transport) Dial(addr string) (*Connection, error) {
 	buf.Address = naddr
 
 	go conn.transmit(t.conn)
+	go conn.receive()
 
 	conn.outgoing <- idx
 

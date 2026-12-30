@@ -16,6 +16,8 @@ type Connection struct {
 	receiveID, transmitID uint32
 	remoteAddr            atomic.Pointer[net.Addr]
 	lastPacket            *time.Timer
+	filter Filter
+	counter atomic.Uint64
 
 	incoming, outgoing, processed chan uint32
 	wg                 sync.WaitGroup
@@ -58,6 +60,11 @@ func (c *Connection) receive() {
 
 			buf := c.sharedPool.Get(idx)
 			header := Header(buf.Payload[:])
+
+			if !c.filter.ValidateCounter(header.Index(), ^uint64(0)) {
+				c.sharedPool.Release(idx)
+				continue
+			}
 
 			switch header.Type() {
 			case Close: // TODO: after an authentication, ofc
@@ -123,6 +130,7 @@ func (c *Connection) sendPacket(data []byte, t PacketType) error {
 	hdr.SetReceiveID(c.receiveID)
 	hdr.SetTransmitID(c.transmitID)
 	hdr.SetType(t)
+	hdr.SetIndex(c.counter.Add(1))
 
 	if data != nil {
 		if len(data) > MaxPacketSize-HeaderSize {

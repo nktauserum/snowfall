@@ -93,6 +93,7 @@ func (t *Transport) listen() {
 			close(conn.outgoing)
 			delete(t.connectionTable, header.TransmitID())
 			t.pool.Release(idx)
+			log.Printf("Connection #rx%v #tx%v closed\n", header.ReceiveID(), header.TransmitID())
 			continue
 		}
 

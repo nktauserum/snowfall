@@ -31,17 +31,20 @@ func (c *Connection) transmit(conn net.PacketConn) {
 				return
 			}
 
-			defer c.pool.Release(idx)
 			buf := c.pool.Get(idx)
 
 			conn.WriteTo(buf.Payload[:buf.Size], buf.Address)
 			log.Printf("Sending to %v %v bytes", buf.Address, buf.Size)
+			c.pool.Release(idx)
 		}
 	}
 }
 
 func (c *Connection) Receive(buffer []byte) ([]byte, bool) {
 	idx, ok := <-c.incoming
+	if !ok {
+		return nil, false
+	}
 	got := c.sharedPool.Get(idx)
 
 	copy(buffer, got.Payload[HeaderSize:got.Size]) // soon we'll have decryption, etc

@@ -91,9 +91,14 @@ func (t *Transport) listen() {
 		if header.Type() == Close { // TODO: after an authentication, ofc
 			close(conn.incoming)
 			close(conn.outgoing)
+
+			t.mtx.Lock()
 			delete(t.connectionTable, header.TransmitID())
+			t.mtx.Unlock()
+
 			t.pool.Release(idx)
 			log.Printf("Connection #rx%v #tx%v closed\n", header.ReceiveID(), header.TransmitID())
+
 			continue
 		}
 

@@ -62,5 +62,5 @@ func (p Header) SetTransmitID(id uint32) {
 }
 
 func (p Header) SetIndex(idx uint64) {
-	binary.BigEndian.PutUint64(p[5:], idx)
+	binary.BigEndian.PutUint64(p[9:], idx)
 }

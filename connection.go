@@ -3,6 +3,7 @@ package snowfall
 import (
 	"log"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,17 +18,21 @@ type Connection struct {
 	lastPacket            *time.Timer
 
 	incoming, outgoing chan uint32
+	wg                 sync.WaitGroup
 
 	pool, sharedPool *spruce.Pool[Packet]
 }
 
 func (c *Connection) transmit(conn net.PacketConn) {
+	c.wg.Add(1)
+
 	for {
 		select {
 		case <-c.lastPacket.C:
 			c.Ping()
 		case idx, ok := <-c.outgoing:
 			if !ok {
+				c.wg.Done()
 				return
 			}
 
@@ -62,7 +67,14 @@ func (c *Connection) Ping() error {
 }
 
 func (c *Connection) Close() error {
-	return c.sendPacket(nil, Close)
+	err := c.sendPacket(nil, Close)
+	if err != nil {
+		return err
+	}
+
+	close(c.outgoing)
+	c.wg.Wait()
+	return nil
 }
 
 func (c *Connection) sendPacket(data []byte, t PacketType) error {

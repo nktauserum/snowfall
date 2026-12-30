@@ -2,7 +2,6 @@ package main
 
 import (
 	"log"
-	"time"
 
 	"github.com/nktauserum/snowfall"
 )
@@ -20,5 +19,4 @@ func main() {
 
 	conn.Send([]byte{0xD, 0xE, 0xA, 0xD})
 	conn.Close()
-	time.Sleep(time.Millisecond * 100)
 }
